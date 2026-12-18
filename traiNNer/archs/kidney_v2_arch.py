@@ -160,7 +160,9 @@ class GlobalContext(nn.Module):
         # that a pure global gain cannot express (R50 real-photo finding).
         self.gamma_range = gamma_range
         self.n_stats = 3 * (2 + len(QUANTILE_LEVELS))
-        self.n_photo = 12 if photometric == "poly" else 5  # explicit: 3 gain + 1 gamma + 1 offset
+        self.n_photo = 12 if photometric == "poly" else (4 if gamma_range == 0.0 else 5)
+        # explicit layout: legacy (gamma_range=0) is [gain(3), offset(1)] so all
+        # pre-gamma checkpoints load strict; gamma_range>0 adds a gamma slot.
         out_dim = self.n_photo + n_blocks * 2
         self.mlp = nn.Sequential(
             nn.Linear(self.n_stats + 1, dim),
@@ -196,6 +198,13 @@ class GlobalContext(nn.Module):
             color = color_id + 0.25 * torch.tanh(out[:, 12:21].view(-1, 3, 3) - color_id)
             film = torch.tanh(out[:, self.n_photo :].view(-1, self.n_blocks, 2))
             return tone, color, film
+        if self.gamma_range == 0.0:
+            # legacy layout: [gain(3), offset(1)] — no gamma parameter;
+            # gamma returns ones so consumers can unpack uniformly
+            gain = torch.exp(self.gain_range * torch.tanh(out[:, 0:3]))  # log2 gain bounded by ±gain_range
+            offset = 0.1 * torch.tanh(out[:, 3:4])
+            film = torch.tanh(out[:, 4:].view(-1, self.n_blocks, 2))
+            return gain, out.new_ones(b, 1), offset, film
         gain = torch.exp(self.gain_range * torch.tanh(out[:, 0:3]))  # log2 gain bounded by ±gain_range
         gamma = torch.exp(self.gamma_range * torch.tanh(out[:, 3:4]))  # tone curve, 1 = identity
         offset = 0.1 * torch.tanh(out[:, 4:5])
