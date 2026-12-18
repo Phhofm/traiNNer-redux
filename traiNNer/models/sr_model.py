@@ -1,3 +1,4 @@
+import inspect
 import os
 import shutil
 import warnings
@@ -68,6 +69,12 @@ class SRModel(BaseModel):
             )
 
         self.net_g = self.model_to_device(self.net_g, compile=self.opt.use_compile)
+
+        # Detect whether net_g supports strength conditioning (Kidney arches)
+        bare_g = self.get_bare_model(self.net_g)
+        self._g_accepts_strength = "strength" in inspect.signature(
+            bare_g.forward
+        ).parameters
 
         # define teacher network
         if opt.network_g_teacher is not None:
@@ -574,7 +581,18 @@ class SRModel(BaseModel):
             device_type=self.device.type, dtype=self.amp_dtype, enabled=self.use_amp
         ):
             if self.optimizer_g is not None:
-                output = self.net_g(lq)  # output: output_pixel_format
+                if self._g_accepts_strength:
+                    strength = torch.rand(n_samples, 1, device=self.lq.device)
+                    output = self.net_g(lq, strength=strength)
+                    strength_img = strength.view(-1, 1, 1, 1)
+                    train_target = (
+                        strength_img * self.gt
+                        + (1.0 - strength_img) * self.lq
+                    )
+                    loss_dict["strength_mean"] = float(strength.mean())
+                else:
+                    output = self.net_g(lq)
+                    train_target = self.gt
                 self.output = pixelformat2rgb_pt(
                     output, self.gt, self.opt.output_pixel_format
                 )  # self.output: rgb
@@ -594,7 +612,7 @@ class SRModel(BaseModel):
                     )
 
                 for label, loss in self.losses.items():
-                    target = self.gt
+                    target = train_target
 
                     if loss.loss_weight < 0:
                         if lq_target is None:
@@ -925,7 +943,13 @@ class SRModel(BaseModel):
                 if self.opt.val.tile_size > 0:
                     tmp_out = self.infer_tiled(net, lq)
                 else:
-                    tmp_out = net(lq)
+                    if self._g_accepts_strength:
+                        tmp_out = net(
+                            lq,
+                            strength=torch.ones(lq.size(0), 1, device=lq.device),
+                        )
+                    else:
+                        tmp_out = net(lq)
                 self.output = pixelformat2rgb_pt(
                     tmp_out, self.gt, self.opt.output_pixel_format
                 )

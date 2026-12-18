@@ -28,12 +28,19 @@ class GANLoss(nn.Module):
         gan_type: str = "vanilla",
         real_label_val: float = 1.0,
         fake_label_val: float = 0.0,
+        drift_weight: float = 0.001,
     ) -> None:
         super().__init__()
         self.gan_type = gan_type
         self.loss_weight = loss_weight
         self.real_label_val = real_label_val
         self.fake_label_val = fake_label_val
+        # RpGAN zero-centering drift penalty (upstream PR #366): prevents
+        # shift-invariant relativistic logits from drifting into fp16
+        # precision loss. Weight must be >= 0.
+        self.drift_weight = drift_weight
+        if drift_weight < 0:
+            raise ValueError(f"drift_weight must be >= 0, got {drift_weight}")
 
         self.relativistic = False
 
@@ -47,9 +54,11 @@ class GANLoss(nn.Module):
             self.loss = self._wgan_softplus_loss
         elif self.gan_type == "hinge":
             self.loss = nn.ReLU()
-        elif self.gan_type == "relativistic":
-            # R3GAN objective: relativistic softplus. Needs the other side's
+        elif self.gan_type in ("relativistic", "rpgan"):
+            # RpGAN objective (R3GAN relativistic pairing): softplus on the
+            # logits DIFFERENCE, computed in fp32. Needs the other side's
             # logits — sr_model passes other_logit (see l_g_gan wiring).
+            # 'rpgan' is the upstream PR #366 alias for 'relativistic'.
             self.relativistic = True
             self.loss = nn.Softplus()
         else:
@@ -122,15 +131,21 @@ class GANLoss(nn.Module):
             Tensor: GAN loss value.
         """
         if self.relativistic:
-            # R3GAN objective: relativistic softplus on the logits DIFFERENCE.
+            # RpGAN objective: relativistic softplus on the logits DIFFERENCE,
+            # computed in fp32 (bf16 softplus on drifted logits loses
+            # precision — upstream PR #366 computes the pairing in fp32).
             # D step: softplus(-(real - fake)); G step: softplus(-(fake - real)).
             assert other_logit is not None, "relativistic loss needs other_logit"
+            input_f, other_f = input.float(), other_logit.float()
             if is_disc:
-                diff = input - other_logit if target_is_real else other_logit - input
+                diff = input_f - other_f if target_is_real else other_f - input_f
                 loss = self.loss(-diff if target_is_real else diff).mean()
             else:
-                diff = input - other_logit
+                diff = input_f - other_f
                 loss = self.loss(-diff).mean()
+            if is_disc and self.drift_weight > 0:
+                # zero-centering drift penalty on D logits
+                loss = loss + self.drift_weight * input_f.square().mean()
         elif self.gan_type == "hinge":
             if is_disc:  # for discriminators in hinge-gan
                 input = -input if target_is_real else input
