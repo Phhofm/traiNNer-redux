@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from itertools import repeat
 from os import path as osp
 
 import numpy as np
@@ -194,8 +195,12 @@ def paired_paths_from_meta_info_file(
         return paths
 
     with ThreadPoolExecutor() as executor:
+        # repeat() the scalar key args: map() iterates plain strings
+        # character-wise, which produced keys like 'l_path' instead of
+        # 'lq_path' (KeyError: gt_path in PairedImageDataset.__getitem__)
         results = executor.map(
-            process_paths, input_folders, gt_folders, input_key, gt_key
+            process_paths, input_folders, gt_folders,
+            repeat(input_key), repeat(gt_key),
         )
 
     for res in results:

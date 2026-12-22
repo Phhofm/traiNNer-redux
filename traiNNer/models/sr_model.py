@@ -796,9 +796,12 @@ class SRModel(BaseModel):
             reg_every = self.net_d_reg_every
             reg_weight = self.net_d_reg_weight
             if reg_every > 0 and reg_weight > 0 and current_iter % reg_every == 0:
+                # penalties run in fp32 (autocast off below): cast the images,
+                # G output can still be bf16 here -> bf16 input vs fp32 D
+                # weights crashes the first fp32-bias conv
                 real_img = (self._real_hr if self._real_hr is not None else self.gt)
-                real_img = real_img.detach().requires_grad_(True)
-                fake_img = self.output.detach().requires_grad_(True)
+                real_img = real_img.detach().float().requires_grad_(True)
+                fake_img = self.output.detach().float().requires_grad_(True)
                 with torch.autocast(
                     device_type=self.device.type,
                     dtype=self.amp_dtype,
