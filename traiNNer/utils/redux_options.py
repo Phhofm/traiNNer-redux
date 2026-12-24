@@ -90,6 +90,12 @@ class DatasetOptions(StrictStruct):
             description="Path to the LR (low res) images in your training dataset. Specify one or multiple folders, separated by commas."
         ),
     ] = None
+    recipe: Annotated[
+        str | None,
+        Meta(
+            description="KidneyOtfDataset only: degradation recipe applied on the fly per sample ('mix' picks a random focused recipe each draw — unlimited strength diversity)."
+        ),
+    ] = None
     lq_resize_mode: Annotated[
         Literal["bilinear", "bicubic", "nearest-exact", "lanczos", "area"] | None,
         Meta(
