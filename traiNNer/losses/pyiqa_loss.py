@@ -8,6 +8,7 @@ perceptual losses (jld_fast grad-norm 0.025 at w=1 vs convnext_nano 0.0285
 at w=0.25, measured on random 192px pairs).
 """
 
+import torch
 from torch import Tensor, nn
 
 from traiNNer.utils.registry import LOSS_REGISTRY
@@ -23,4 +24,7 @@ class PyiqaLoss(nn.Module):
         self.metric = pyiqa.create_metric(metric_name, as_loss=True)
 
     def forward(self, pred: Tensor, target: Tensor) -> Tensor:
-        return self.metric(pred, target)
+        # bf16 autocast NaN'd the DINOv2/Jacobian path at iter ~780
+        # (S2 screening 2026-12-27); jld losses run fp32 unconditionally.
+        with torch.autocast("cuda", enabled=False):
+            return self.metric(pred.float(), target.float())

@@ -32,3 +32,19 @@ def test_pyiaqa_loss_registry_build() -> None:
     val = loss(x.cuda(), ref.cuda())
     assert torch.isfinite(val).all()
     assert loss.loss_weight == 0.25
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA (DINOv2)")
+def test_pyiaqa_loss_stable_under_bf16_autocast() -> None:
+    """S2 screening NaN'd at iter ~780 with amp bf16; the loss must stay
+    finite and differentiable when the training loop runs in bf16 autocast."""
+    from traiNNer.losses.pyiqa_loss import PyiqaLoss
+
+    loss = PyiqaLoss(loss_weight=0.25, metric_name="jld_fast").cuda()
+    x = torch.rand(1, 3, 96, 96, device="cuda", requires_grad=True)
+    ref = torch.rand(1, 3, 96, 96, device="cuda")
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        out = loss(x, ref)
+    assert torch.isfinite(out).all(), "loss NaN/Inf under bf16 autocast"
+    (g,) = torch.autograd.grad(out, x, allow_unused=True)
+    assert g is not None and torch.isfinite(g).all()
